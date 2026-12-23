@@ -1,0 +1,93 @@
+# 06. Review, Return & Warranty Workflow
+
+This diagram illustrates how customers submit product and service reviews, request order returns, and submit warranty claims. It also explains how administrators moderate reviews, manage warranty claims, and record replacement details.
+
+## Workflow Diagram
+
+```mermaid
+flowchart TD
+    Customer["Signed-in customer"] --> ReviewChoice{"Review or return?"}
+
+    subgraph Reviews["Product and service reviews"]
+        ReviewChoice -->|Review product or service| EligibilityAPI["GET /api/reviews/eligibility/:id?type=product or service"]
+        EligibilityAPI --> EligibilityCheck{"Delivered product or completed service,<br/>and not already reviewed?"}
+        EligibilityCheck -->|No| Ineligible["Review not eligible"]
+        EligibilityCheck -->|Yes| SubmitReview["POST /api/reviews<br/>rating, title, comment, product or service"]
+        SubmitReview --> ReviewCheck{"Exactly one target supplied;<br/>verified purchase/booking; not already reviewed?"}
+        ReviewCheck -->|No| ReviewError["400 validation or eligibility error"]
+        ReviewCheck -->|Yes| SaveReview["Save Review<br/>isVerifiedPurchase=true; isApproved=false"]
+        SaveReview --> ReviewDB[("Review collection")]
+        SaveReview --> PendingReview["Review awaits admin moderation"]
+
+        ProductOrServicePage["Product/service detail page"] --> PublicReviews["GET /api/reviews/product/:productId<br/>or /api/reviews/service/:serviceId"]
+        PublicReviews --> ApprovedReviews["Return approved reviews"]
+        ApprovedReviews --> ReviewDB
+
+        Admin["Admin dashboard"] --> ReviewQueue["GET /api/reviews<br/>filter by approval status"]
+        ReviewQueue --> ReviewDB
+        Admin --> ModerateAPI["PUT /api/reviews/:id/moderate<br/>approve/reject; optional response"]
+        ModerateAPI --> Moderate["Update Review"]
+        Moderate --> Recalculate["Recalculate rating and review count<br/>from approved reviews"]
+        Recalculate --> ReviewDB
+        Recalculate --> ProductServiceDB[("Product or Service collection")]
+
+        CustomerEdit["Customer edits own review<br/>PUT /api/reviews/:id"] --> Reapproval["Save edits and reset isApproved=false"]
+        Reapproval --> ReviewDB
+        CustomerDelete["Customer deletes own review<br/>admin may also delete"] --> DeleteReview["DELETE /api/reviews/:id"]
+        DeleteReview --> ReviewDB
+        Helpful["Mark helpful<br/>PUT /api/reviews/:id/helpful"] --> HelpfulCount["Increment helpfulCount"]
+        HelpfulCount --> ReviewDB
+    end
+
+    subgraph Returns["Order returns"]
+        ReviewChoice -->|Return order| DeliveredCheck{"Order is delivered?"}
+        DeliveredCheck -->|No| ReturnRejected["400: can only return delivered orders"]
+        DeliveredCheck -->|Yes| ReturnAPI["PUT /api/orders/:id/return<br/>reason"]
+        ReturnAPI --> OwnerCheck{"Caller owns order?"}
+        OwnerCheck -->|No| ReturnForbidden["403 not authorized"]
+        OwnerCheck -->|Yes| SaveReturn["Set returnStatus=requested<br/>and save returnReason"]
+        SaveReturn --> OrderDB[("Order collection")]
+        ReturnGap["Partial: request is recorded, but no dedicated<br/>admin return-review/resolution workflow is implemented"]
+        SaveReturn -.-> ReturnGap
+    end
+
+    subgraph Warranty["Warranty claims"]
+        Customer --> WarrantyAction["Open warranty page / choose delivered order item"]
+        WarrantyAction --> WarrantyStatusAPI["GET /api/warranty/check/:orderId/:productId"]
+        WarrantyStatusAPI --> WarrantyEligibility{"Order belongs to customer,<br/>contains product, is delivered,<br/>and warranty period is active?"}
+        WarrantyEligibility -->|No| WarrantyUnavailable["Not eligible or warranty expired"]
+        WarrantyEligibility -->|Yes| ClaimForm["Enter issue type and description;<br/>optionally attach up to 5 images"]
+        ClaimForm --> ClaimAPI["POST /api/warranty<br/>multipart form data"]
+        ClaimAPI --> ClaimValidation{"Delivered customer order includes product<br/>and warranty has not expired?"}
+        ClaimValidation -->|No| ClaimError["400 invalid order/product or expired warranty;<br/>404 missing product"]
+        ClaimValidation -->|Yes| SaveClaim["Save Warranty claim<br/>status=pending; dates derived from delivery/order<br/>and product warranty period"]
+        SaveClaim --> WarrantyDB[("Warranty collection")]
+        SaveClaim --> CustomerClaims["GET /api/warranty/myclaims<br/>view claims; download invoice/card"]
+
+        Admin --> WarrantyQueue["GET /api/warranty<br/>filter claims by status"]
+        WarrantyQueue --> WarrantyDB
+        Admin --> ClaimManage["PUT /api/warranty/:id/status<br/>status, resolution, notes, replacement details"]
+        ClaimManage --> ClaimDecision{"Admin resolution"}
+        ClaimDecision -->|under review / reject / repair / refund| UpdateClaim["Save claim status, resolution, notes;<br/>set resolvedAt when completed"]
+        ClaimDecision -->|replacement with tracking| Replacement["Record replacement product/tracking<br/>and replacement history"]
+        Admin --> ReplacementAPI["POST /api/warranty/:id/replacement<br/>tracking number required"]
+        ReplacementAPI --> Replacement
+        UpdateClaim --> WarrantyDB
+        Replacement --> WarrantyDB
+    end
+
+    ApiErrors["API errors are returned as 4xx/5xx JSON;<br/>protected endpoints require a valid Bearer JWT"]
+    ReviewError --> ApiErrors
+    Ineligible --> ApiErrors
+    ReturnRejected --> ApiErrors
+    ReturnForbidden --> ApiErrors
+    WarrantyUnavailable --> ApiErrors
+    ClaimError --> ApiErrors
+
+    Legend["Green: implemented | Amber: partial or no resolution workflow"]
+    classDef implemented fill:#e7f6ec,stroke:#27864a,color:#153b22;
+    classDef partial fill:#fff4d6,stroke:#b7791f,color:#4f3510;
+    classDef missing fill:#fde8e7,stroke:#c0392b,color:#541a15;
+    class Customer,ReviewChoice,EligibilityAPI,EligibilityCheck,Ineligible,SubmitReview,ReviewCheck,ReviewError,SaveReview,ReviewDB,PendingReview,ProductOrServicePage,PublicReviews,ApprovedReviews,Admin,ReviewQueue,ModerateAPI,Moderate,Recalculate,ProductServiceDB,CustomerEdit,Reapproval,CustomerDelete,DeleteReview,Helpful,HelpfulCount,DeliveredCheck,ReturnAPI,OwnerCheck,ReturnRejected,ReturnForbidden,SaveReturn,OrderDB,WarrantyAction,WarrantyStatusAPI,WarrantyEligibility,WarrantyUnavailable,ClaimForm,ClaimAPI,ClaimValidation,ClaimError,SaveClaim,WarrantyDB,CustomerClaims,WarrantyQueue,ClaimManage,ClaimDecision,UpdateClaim,Replacement,ReplacementAPI,ApiErrors,Legend implemented;
+    class ReturnGap partial;
+```
